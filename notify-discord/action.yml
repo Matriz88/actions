@@ -1,0 +1,50 @@
+name: Notify Discord
+description: Post the job result to a Discord webhook
+
+inputs:
+  webhook-url:
+    description: Discord webhook URL
+    required: true
+  status:
+    description: Job status, usually job.status
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        DISCORD_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        STATUS: ${{ inputs.status }}
+        WORKFLOW: ${{ github.workflow }}
+        REPO: ${{ github.repository }}
+        BRANCH: ${{ github.ref_name }}
+        ACTOR: ${{ github.actor }}
+        # Set on push events only
+        COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        export SHORT_SHA="${GITHUB_SHA::7}"
+        jq -n '
+          (env.STATUS == "success") as $ok
+          | (env.COMMIT_MESSAGE | split("\n")[0] // "") as $subject
+          | {
+              allowed_mentions: {parse: []},
+              embeds: [{
+                title: ((if $ok then "✅ " else "❌ " end) + env.WORKFLOW + ": " + env.STATUS),
+                url: env.RUN_URL,
+                color: (if $ok then 3066993 else 15158332 end),
+                # Escape brackets so a commit message cannot disguise a link
+                description: ($subject[:300] | gsub("(?<c>[\\\\\\[\\]])"; "\\\(.c)")),
+                fields: [
+                  {name: "Branch", value: "`\(env.BRANCH)`", inline: true},
+                  {name: "Commit", value: "[`\(env.SHORT_SHA)`](\(env.REPO_URL)/commit/\(env.GITHUB_SHA))", inline: true},
+                  {name: "Triggered by", value: env.ACTOR, inline: true}
+                ],
+                footer: {text: env.REPO},
+                timestamp: (now | todate)
+              }]
+            }' |
+        curl --fail-with-body -sS --max-time 10 --retry 2 -H "Content-Type: application/json" \
+          -d @- "$DISCORD_WEBHOOK_URL"
